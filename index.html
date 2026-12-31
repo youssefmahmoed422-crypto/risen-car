@@ -705,14 +705,13 @@
             { urls: "stun:stun.l.google.com:19302" },
             { urls: "stun:stun1.l.google.com:19302" },
             { urls: "stun:stun2.l.google.com:19302" },
-            { urls: "stun:stun3.l.google.com:19302" },
-            { urls: "stun:stun4.l.google.com:19302" }
+            { urls: "stun:global.stun.twilio.com:3478" }
           ]
         }
       });
 
       myPeer.on("open", () => {
-        if (window.GAME_STATE.micOn && localStream) setupVoiceCalls(code);
+        if (window.GAME_STATE.micOn && localStream) setupVoiceCalls(code, true);
       });
 
       myPeer.on("call", (call) => {
@@ -722,12 +721,19 @@
           } else {
             call.answer();
           }
+          if (activeCalls[call.peer] && activeCalls[call.peer] !== call) {
+            try { activeCalls[call.peer].close(); } catch (e) {}
+          }
           activeCalls[call.peer] = call;
           call.on("stream", (remoteStream) => {
             attachRemoteAudio(call.peer, remoteStream);
           });
-          call.on("close", () => { delete activeCalls[call.peer]; });
-          call.on("error", () => { delete activeCalls[call.peer]; });
+          call.on("close", () => {
+            if (activeCalls[call.peer] === call) delete activeCalls[call.peer];
+          });
+          call.on("error", () => {
+            if (activeCalls[call.peer] === call) delete activeCalls[call.peer];
+          });
         } catch (e) {}
       });
 
@@ -749,14 +755,13 @@
       updateMicButtonsUI(false);
     }
 
-    // Legacy fallback for older Android WebViews
     function getSafeUserMedia(constraints) {
       if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
         return navigator.mediaDevices.getUserMedia(constraints);
       }
       const legacy = navigator.getUserMedia || navigator.webkitGetUserMedia || navigator.mozGetUserMedia;
       if (!legacy) {
-        return Promise.reject(new Error("المتصفح أو التطبيق ده مش بيدعم الميكروفون (WebView بدون صلاحية)"));
+        return Promise.reject(new Error("المتصفح أو التطبيق ده مش بيدعم الميكروفون"));
       }
       return new Promise((resolve, reject) => legacy.call(navigator, constraints, resolve, reject));
     }
@@ -769,32 +774,37 @@
       if (!s.micOn) {
         micBusy = true;
         try {
-          // Stop any stale tracks first so Android doesn't throw "Could not start audio source"
           if (localStream) {
             try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
             localStream = null;
           }
 
-          // Simplest universal request for Chrome & Android APK WebViews
-          localStream = await getSafeUserMedia({ audio: true });
+          localStream = await getSafeUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true
+            }
+          });
           s.micOn = true;
           updateMicButtonsUI(true);
 
           Object.values(remoteAudios).forEach(a => {
             a.muted = false;
+            a.volume = 1.0;
             a.play().catch(() => {});
           });
 
           if (s.roomCode) {
             initPeerForRoom(s.roomCode);
-            setTimeout(() => setupVoiceCalls(s.roomCode), 400);
-            setTimeout(() => setupVoiceCalls(s.roomCode), 1800);
+            setTimeout(() => setupVoiceCalls(s.roomCode, true), 400);
+            setTimeout(() => setupVoiceCalls(s.roomCode, true), 1800);
           }
         } catch (err) {
           s.micOn = false;
           updateMicButtonsUI(false);
           const msg = err && (err.message || err.name) ? (err.message || err.name) : "غير معروف";
-          alert("تعذر تشغيل المايك (" + msg + "). تأكد من إعطاء إذن الميكروفون للتطبيق أو المتصفح وإغلاق أي تطبيق آخر يستخدم المايك.");
+          alert("تعذر تشغيل المايك (" + msg + "). تأكد من إعطاء إذن الميكروفون وإغلاق أي تطبيق آخر يستخدم المايك.");
         } finally {
           micBusy = false;
         }
@@ -811,13 +821,17 @@
     }
     window.toggleVoiceMic = toggleVoiceMic;
 
-    function setupVoiceCalls(code) {
+    function setupVoiceCalls(code, forceReconnect = false) {
       if (!localStream || !code || !myPeer || myPeer.destroyed || !myPeer.open) return;
       const myId = getMyPlayerId();
       const playersIds = Object.keys(window.GAME_STATE.roomPlayers || {}).filter(id => id !== myId);
       for (const peerPlayerId of playersIds) {
         const remotePeerId = getPeerIdFor(code, peerPlayerId);
-        if (activeCalls[remotePeerId]) continue;
+        if (activeCalls[remotePeerId] && !forceReconnect) continue;
+        if (activeCalls[remotePeerId] && forceReconnect) {
+          try { activeCalls[remotePeerId].close(); } catch (e) {}
+          delete activeCalls[remotePeerId];
+        }
         try {
           const call = myPeer.call(remotePeerId, localStream);
           if (!call) continue;
@@ -825,8 +839,12 @@
           call.on("stream", (remoteStream) => {
             attachRemoteAudio(remotePeerId, remoteStream);
           });
-          call.on("close", () => { delete activeCalls[remotePeerId]; });
-          call.on("error", () => { delete activeCalls[remotePeerId]; });
+          call.on("close", () => {
+            if (activeCalls[remotePeerId] === call) delete activeCalls[remotePeerId];
+          });
+          call.on("error", () => {
+            if (activeCalls[remotePeerId] === call) delete activeCalls[remotePeerId];
+          });
         } catch (err) {}
       }
     }
