@@ -657,25 +657,30 @@
       let a = remoteAudios[peerId];
       if (!a) {
         a = document.createElement("audio");
-        a.autoplay = true;
-        a.playsInline = true;
+        a.id = "remote_audio_" + peerId;
+        a.setAttribute("autoplay", "autoplay");
+        a.setAttribute("playsinline", "playsinline");
+        a.style.position = "fixed";
+        a.style.width = "1px";
+        a.style.height = "1px";
+        a.style.opacity = "0.01";
+        a.style.pointerEvents = "none";
         a.muted = false;
         a.volume = 1.0;
         document.body.appendChild(a);
         remoteAudios[peerId] = a;
       }
-      if (a.srcObject !== stream) a.srcObject = stream;
-      const playPromise = a.play();
-      if (playPromise !== undefined) {
-        playPromise.catch(() => {
-          const unlock = () => {
-            a.muted = false;
-            a.play().catch(() => {});
-          };
-          document.addEventListener("click", unlock, { once: true });
-          document.addEventListener("touchstart", unlock, { once: true });
-        });
+      if (a.srcObject !== stream) {
+        a.srcObject = stream;
       }
+      const tryPlay = () => {
+        a.muted = false;
+        a.volume = 1.0;
+        a.play().catch(() => {});
+      };
+      tryPlay();
+      document.addEventListener("touchstart", tryPlay, { once: true });
+      document.addEventListener("click", tryPlay, { once: true });
     }
 
     function getPeerIdFor(roomCode, playerId) {
@@ -781,6 +786,7 @@
           if (s.roomCode) {
             initPeerForRoom(s.roomCode);
             setTimeout(() => setupVoiceCalls(s.roomCode), 400);
+            setTimeout(() => setupVoiceCalls(s.roomCode), 1800);
           }
         } catch (err) {
           s.micOn = false;
