@@ -525,7 +525,7 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.0/firebase-app.js";
     import { getAuth, GoogleAuthProvider, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.0.0/firebase-auth.js";
-    import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit, addDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.0.0/firebase-firestore.js";
+    import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit, getDocs } from "https://www.gstatic.com/firebasejs/11.0.0/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyDk-65bNC0LPSQQYUqLmHox_9f99ih1BA0",
@@ -632,13 +632,26 @@
       }
     };
 
-    // Online Room System (PeerJS Two-Way Voice — No Login Needed!)
+    // Online Room System (PeerJS Two-Way Voice — Fixed for Android APK & Chrome)
     let roomUnsub = null;
     let roomStateUnsub = null;
     let myPeer = null;
     let localStream = null;
     const activeCalls = {};
     const remoteAudios = {};
+
+    function updateMicButtonsUI(isOn) {
+      const lobbyBtn = document.getElementById("btn-lobby-mic");
+      const hudBtn = document.getElementById("mic-btn");
+      if (lobbyBtn) {
+        lobbyBtn.textContent = isOn ? "🎤 مايك مفتوح" : "🎤 مايك مغلق";
+        lobbyBtn.style.background = isOn ? "rgba(0,230,118,0.22)" : "";
+      }
+      if (hudBtn) {
+        hudBtn.textContent = isOn ? "🎤 مايك مفتوح" : "🎤 مايك مغلق";
+        hudBtn.classList.toggle("active", isOn);
+      }
+    }
 
     function attachRemoteAudio(peerId, stream) {
       let a = remoteAudios[peerId];
@@ -695,65 +708,97 @@
         if (window.GAME_STATE.micOn && localStream) setupVoiceCalls(code);
       });
 
-      // Automatically answer incoming calls from other players (two-way!)
       myPeer.on("call", (call) => {
-        if (localStream) {
-          call.answer(localStream);
-        } else {
-          call.answer();
-        }
-        activeCalls[call.peer] = call;
-        call.on("stream", (remoteStream) => {
-          attachRemoteAudio(call.peer, remoteStream);
-        });
-        call.on("close", () => { delete activeCalls[call.peer]; });
-        call.on("error", () => { delete activeCalls[call.peer]; });
+        try {
+          if (localStream) {
+            call.answer(localStream);
+          } else {
+            call.answer();
+          }
+          activeCalls[call.peer] = call;
+          call.on("stream", (remoteStream) => {
+            attachRemoteAudio(call.peer, remoteStream);
+          });
+          call.on("close", () => { delete activeCalls[call.peer]; });
+          call.on("error", () => { delete activeCalls[call.peer]; });
+        } catch (e) {}
       });
 
-      myPeer.on("error", (err) => {
-        // Ignore unavailable-id or peer-unavailable noise during quick reconnects
-      });
+      myPeer.on("error", () => {});
     }
 
     function cleanupVoiceCalls() {
       Object.values(activeCalls).forEach(c => { try { c.close(); } catch (e) {} });
       for (const k in activeCalls) delete activeCalls[k];
-      if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
-      if (myPeer) { try { myPeer.destroy(); } catch (e) {} myPeer = null; }
+      if (localStream) {
+        try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+        localStream = null;
+      }
+      if (myPeer) {
+        try { myPeer.destroy(); } catch (e) {}
+        myPeer = null;
+      }
+      window.GAME_STATE.micOn = false;
+      updateMicButtonsUI(false);
     }
 
+    // Legacy fallback for older Android WebViews
+    function getSafeUserMedia(constraints) {
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        return navigator.mediaDevices.getUserMedia(constraints);
+      }
+      const legacy = navigator.getUserMedia || navigator.webkitGetUserMedia || navigator.mozGetUserMedia;
+      if (!legacy) {
+        return Promise.reject(new Error("المتصفح أو التطبيق ده مش بيدعم الميكروفون (WebView بدون صلاحية)"));
+      }
+      return new Promise((resolve, reject) => legacy.call(navigator, constraints, resolve, reject));
+    }
+
+    let micBusy = false;
     async function toggleVoiceMic() {
+      if (micBusy) return;
       const s = window.GAME_STATE;
-      const lobbyBtn = document.getElementById("btn-lobby-mic");
-      const hudBtn = document.getElementById("mic-btn");
+
       if (!s.micOn) {
+        micBusy = true;
         try {
-          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            alert("التطبيق أو المتصفح ده مش بيدعم الميكروفون (WebView بدون صلاحية).");
-            return;
+          // Stop any stale tracks first so Android doesn't throw "Could not start audio source"
+          if (localStream) {
+            try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+            localStream = null;
           }
-          localStream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-            video: false
-          });
+
+          // Simplest universal request for Chrome & Android APK WebViews
+          localStream = await getSafeUserMedia({ audio: true });
           s.micOn = true;
-          if (lobbyBtn) { lobbyBtn.textContent = "🎤 مايك مفتوح"; lobbyBtn.style.background = "rgba(0,230,118,0.22)"; }
-          if (hudBtn) { hudBtn.textContent = "🎤 مايك مفتوح"; hudBtn.classList.add("active"); }
-          Object.values(remoteAudios).forEach(a => { a.muted = false; a.play().catch(() => {}); });
+          updateMicButtonsUI(true);
+
+          Object.values(remoteAudios).forEach(a => {
+            a.muted = false;
+            a.play().catch(() => {});
+          });
+
           if (s.roomCode) {
             initPeerForRoom(s.roomCode);
             setTimeout(() => setupVoiceCalls(s.roomCode), 400);
           }
         } catch (err) {
-          alert("خطأ في تشغيل المايك: " + (err.message || err.name));
+          s.micOn = false;
+          updateMicButtonsUI(false);
+          const msg = err && (err.message || err.name) ? (err.message || err.name) : "غير معروف";
+          alert("تعذر تشغيل المايك (" + msg + "). تأكد من إعطاء إذن الميكروفون للتطبيق أو المتصفح وإغلاق أي تطبيق آخر يستخدم المايك.");
+        } finally {
+          micBusy = false;
         }
       } else {
         Object.values(activeCalls).forEach(c => { try { c.close(); } catch (e) {} });
         for (const k in activeCalls) delete activeCalls[k];
-        if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+        if (localStream) {
+          try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+          localStream = null;
+        }
         s.micOn = false;
-        if (lobbyBtn) { lobbyBtn.textContent = "🎤 مايك مغلق"; lobbyBtn.style.background = ""; }
-        if (hudBtn) { hudBtn.textContent = "🎤 مايك مغلق"; hudBtn.classList.remove("active"); }
+        updateMicButtonsUI(false);
       }
     }
     window.toggleVoiceMic = toggleVoiceMic;
@@ -916,7 +961,6 @@
       s.roomCode = null;
       s.roomPlayers = {};
       cleanupVoiceCalls();
-      if (s.micOn) { s.micOn = false; }
       document.getElementById("room-lobby-view").style.display = "none";
       document.getElementById("room-menu-view").style.display = "flex";
       document.getElementById("hub-room-status").textContent = "العب مع أصحابك بكود";
@@ -1133,7 +1177,9 @@
         countriesTitle: "الدول والمحافظات", garageTitle: "العربيات (12 سيارة)", raceBtn: "ابدأ السباق 🏁",
         pickCountry: "اختر الدولة والمحافظة", pickCar: "اختر سيارتك", backBtn: "رجوع",
         gameOver: "انتهى السباق!", scoreLabel: "السكور", retryBtn: "إعادة السباق",
-        gasLabel: "بنزين", brakeLabel: "فرامل"
+        gasLabel: "بنزين", brakeLabel: "فرامل",
+        onlineTitle: "غرفة أونلاين (مايك)", onlineSub: "العب مع أصحابك بكود",
+        lbTitle: "لوحة المتصدرين", lbSub: "شوف مين الأسرع والأول"
       },
       en: {
         langLabel: "Language", soundLabel: "Sound", homeBtn: "Home Hub", logoutBtn: "Sign Out",
@@ -1142,7 +1188,9 @@
         countriesTitle: "Countries & Cities", garageTitle: "Garage (12 Cars)", raceBtn: "Start Race 🏁",
         pickCountry: "Select Country & City", pickCar: "Select Your Car", backBtn: "Back",
         gameOver: "Game Over!", scoreLabel: "Score", retryBtn: "Retry",
-        gasLabel: "Gas", brakeLabel: "Brake"
+        gasLabel: "Gas", brakeLabel: "Brake",
+        onlineTitle: "Online Room (Mic)", onlineSub: "Play with friends by code",
+        lbTitle: "Leaderboard", lbSub: "See who is #1"
       }
     };
 
@@ -1151,6 +1199,7 @@
       if (!window.GAME_STATE.soundOn) return;
       try {
         if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
         const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
         osc.type = type; osc.frequency.value = freq; gain.gain.value = vol;
         osc.connect(gain); gain.connect(audioCtx.destination); osc.start(); osc.stop(audioCtx.currentTime + dur);
@@ -1296,7 +1345,6 @@
     renderer.toneMappingExposure = 1.22;
     renderer.shadowMap.enabled = false;
 
-    // Adaptive FPS & Quality Controller (auto-adjusts to any phone)
     let fpsFrames = 0, fpsLastCheck = performance.now(), lowQualityMode = false;
     function updateAdaptiveQuality(now) {
       fpsFrames++;
@@ -1369,7 +1417,6 @@
     const railL = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.55, 280), railMat); railL.position.set(-12.4, 0.35, -100);
     const railR = railL.clone(); railR.position.x = 12.4; scene.add(railL, railR);
 
-    // 3D Finish Line Arch
     const finishGate = new THREE.Group();
     const poleMatG = new THREE.MeshStandardMaterial({ color: 0xffea00, metalness: 0.6, roughness: 0.3 });
     const pLeft = new THREE.Mesh(new THREE.BoxGeometry(0.8, 9, 0.8), poleMatG); pLeft.position.set(-12, 4.5, 0);
@@ -1629,6 +1676,7 @@
       if (!window.GAME_STATE.soundOn) return;
       try {
         if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
         if (engineOsc) return;
         engineOsc = audioCtx.createOscillator();
         engineFilter = audioCtx.createBiquadFilter();
