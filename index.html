@@ -728,12 +728,14 @@
       const hudBtn = document.getElementById("mic-btn");
       if (!s.micOn) {
         try {
-          if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-            localStream = await navigator.mediaDevices.getUserMedia({
-              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-              video: false
-            });
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            alert("التطبيق أو المتصفح ده مش بيدعم الميكروفون (WebView بدون صلاحية).");
+            return;
           }
+          localStream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: false
+          });
           s.micOn = true;
           if (lobbyBtn) { lobbyBtn.textContent = "🎤 مايك مفتوح"; lobbyBtn.style.background = "rgba(0,230,118,0.22)"; }
           if (hudBtn) { hudBtn.textContent = "🎤 مايك مفتوح"; hudBtn.classList.add("active"); }
@@ -743,8 +745,7 @@
             setTimeout(() => setupVoiceCalls(s.roomCode), 400);
           }
         } catch (err) {
-          const st = document.getElementById("online-status");
-          if (st) st.textContent = "تنبيه: اسمح للتطبيق بإذن المايكروفون لإرسال صوتك.";
+          alert("خطأ في تشغيل المايك: " + (err.message || err.name));
         }
       } else {
         Object.values(activeCalls).forEach(c => { try { c.close(); } catch (e) {} });
@@ -903,7 +904,6 @@
       const myId = getMyPlayerId();
       if (roomUnsub) { roomUnsub(); roomUnsub = null; }
       if (roomStateUnsub) { roomStateUnsub(); roomStateUnsub = null; }
-      if (voiceSignalUnsub) { voiceSignalUnsub(); voiceSignalUnsub = null; }
       if (s.roomCode) {
         try {
           await deleteDoc(doc(db, "rooms", s.roomCode, "players", myId));
